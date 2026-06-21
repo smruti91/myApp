@@ -1,71 +1,147 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Alert } from 'react-native';
-// import { useAuthStore } from '../../store/authStore';
-import { CameraView, useCameraPermissions } from 'expo-camera';
-import * as FileSystem from 'expo-file-system';
-import api from '../services/api';
+/**
+ * FaceCapture — PURE camera component, no wrapper UI.
+ *
+ * Renders ONLY:
+ *   • CameraView (fills parent via absoluteFill)
+ *   • Animated scan line
+ *   • Corner bracket reticle
+ *   • Countdown overlay
+ *   • Processing overlay
+ *
+ * The parent (HomeScreen) owns:
+ *   • The circular clip container
+ *   • The header / back / flip buttons
+ *   • The shutter capture button
+ *   • Permission & geolocation gates
+ *
+ * Props:
+ *   facing          – 'front' | 'back'  (controlled by parent)
+ *   isCapturing     – boolean            (controlled by parent)
+ *   countdown       – number | null      (controlled by parent)
+ *   onCameraReady   – fires when CameraView is mounted and ref is ready
+ *   cameraRef       – ref forwarded from parent so parent can call takePictureAsync
+ */
 
-export default function FaceCapture({ onCaptureSuccess }: { onCaptureSuccess: () => void }) {
-  const [permission, requestPermission] = useCameraPermissions();
-  const [isCapturing, setIsCapturing] = useState(false);
+import React, { useRef, useEffect } from 'react';
+import {
+  View,
+  StyleSheet,
+  Animated,
+  Dimensions,
+  ActivityIndicator,
+  Text,
+} from 'react-native';
+import { CameraView, CameraType } from 'expo-camera';
 
-  if (!permission) return <View />;
-  if (!permission.granted) {
-    return (
-      <View style={styles.container}>
-        <Text style={styles.text}>We need your permission to show the camera</Text>
-        <TouchableOpacity style={styles.button} onPress={requestPermission}>
-          <Text style={styles.buttonText}>Grant Permission</Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
+const { width } = Dimensions.get('window');
+export const CIRCLE = width * 0.72; // exported so HomeScreen can size its clip
 
-  const takePicture = async (cameraRef: any) => {
-    if (!cameraRef) return;
-    setIsCapturing(true);
-    try {
-      const photo = await cameraRef.takePictureAsync({ quality: 0.5, base64: true });
-      
-      // Send base64 image to backend for embedding extraction
-      await api.post('/auth/register-face', {
-        image: photo.base64,
-      });
+interface FaceCaptureProps {
+  facing: CameraType;
+  isCapturing: boolean;
+  countdown: number | null;
+  cameraRef: React.RefObject<any>;
+  onCameraReady?: () => void;
+}
 
-      Alert.alert('Success', 'Face registered successfully!');
-      onCaptureSuccess();
-    } catch (error: any) {
-      Alert.alert('Error', 'Failed to register face. Please try again.');
-    } finally {
-      setIsCapturing(false);
-    }
-  };
+export default function FaceCapture({
+  facing,
+  isCapturing,
+  countdown,
+  cameraRef,
+  onCameraReady,
+}: FaceCaptureProps) {
+  const scanLine = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(scanLine, { toValue: 1, duration: 2200, useNativeDriver: true }),
+        Animated.timing(scanLine, { toValue: 0, duration: 0, useNativeDriver: true }),
+      ])
+    ).start();
+  }, []);
+
+  const scanTranslate = scanLine.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-CIRCLE / 2, CIRCLE / 2],
+  });
 
   return (
-    <View style={styles.container}>
-      <CameraView style={styles.camera} ref={(ref) => (window as any).cameraRef = ref}>
-        <View style={styles.overlay}>
-          <View style={styles.faceGuide} />
+    <>
+      {/* Live camera feed — fills the circular clip in the parent */}
+      <CameraView
+        ref={cameraRef}
+        style={StyleSheet.absoluteFill}
+        facing={facing}
+        onCameraReady={onCameraReady}
+      />
+
+      {/* Animated scan line */}
+      {!isCapturing && countdown === null && (
+        <Animated.View
+          style={[styles.scanLine, { transform: [{ translateY: scanTranslate }] }]}
+        />
+      )}
+
+      {/* Corner brackets */}
+      <View style={[styles.corner, styles.cTL]} />
+      <View style={[styles.corner, styles.cTR]} />
+      <View style={[styles.corner, styles.cBL]} />
+      <View style={[styles.corner, styles.cBR]} />
+
+      {/* Countdown overlay */}
+      {countdown !== null && (
+        <View style={styles.countdownOverlay}>
+          <Text style={styles.countdownText}>{countdown}</Text>
         </View>
-      </CameraView>
-      <TouchableOpacity 
-        style={[styles.captureButton, isCapturing && { backgroundColor: '#ccc' }]} 
-        onPress={() => takePicture((window as any).cameraRef)}
-        disabled={isCapturing}
-      >
-        <Text style={styles.buttonText}>{isCapturing ? 'Processing...' : 'Capture Face'}</Text>
-      </TouchableOpacity>
-    </View>
+      )}
+
+      {/* Processing overlay */}
+      {isCapturing && (
+        <View style={styles.processingOverlay}>
+          <ActivityIndicator color="#5B5FEF" size="large" />
+          <Text style={styles.processingText}>Scanning…</Text>
+        </View>
+      )}
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000', justifyContent: 'center', alignItems: 'center' },
-  text: { color: '#fff', textAlign: 'center', marginBottom: 20 },
-  camera: { width: '100%', height: '80%', borderRadius: 20, overflow: 'hidden' },
-  overlay: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  faceGuide: { width: 250, height: 350, borderWidth: 2, borderColor: '#fff', borderRadius: 150, borderStyle: 'dashed' },
-  captureButton: { backgroundColor: '#007AFF', padding: 20, borderRadius: 50, marginTop: 20, width: 200, alignItems: 'center' },
-  button: { backgroundColor: '#007AFF', padding: 15, borderRadius: 10 },
-  buttonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  scanLine: {
+    position: 'absolute',
+    width: '100%',
+    height: 2,
+    backgroundColor: 'rgba(91,95,239,0.6)',
+    shadowColor: '#5B5FEF',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.9,
+    shadowRadius: 8,
+  },
+  corner: {
+    position: 'absolute',
+    width: 22,
+    height: 22,
+    borderColor: '#5B5FEF',
+  },
+  cTL: { top: 16, left: 16, borderTopWidth: 2.5, borderLeftWidth: 2.5, borderTopLeftRadius: 4 },
+  cTR: { top: 16, right: 16, borderTopWidth: 2.5, borderRightWidth: 2.5, borderTopRightRadius: 4 },
+  cBL: { bottom: 16, left: 16, borderBottomWidth: 2.5, borderLeftWidth: 2.5, borderBottomLeftRadius: 4 },
+  cBR: { bottom: 16, right: 16, borderBottomWidth: 2.5, borderRightWidth: 2.5, borderBottomRightRadius: 4 },
+  countdownOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(10,15,30,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countdownText: { color: '#fff', fontSize: 80, fontWeight: '900' },
+  processingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(10,15,30,0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  processingText: { color: '#C5CADF', fontSize: 14, fontWeight: '600' },
 });

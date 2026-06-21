@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, FlatList, StyleSheet } from 'react-native';
-import api from '../../services/api';
-import { useAuthStore } from '../../store/authStore';
+import api from '../../../services/api';
+import { useAuthStore } from '../../../store/authStore';
 
 export default function HistoryScreen() {
   const { token } = useAuthStore();

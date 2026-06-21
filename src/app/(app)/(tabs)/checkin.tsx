@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Alert } from 'react-native';
-import { checkGeofence } from '../../services/geofence';
-import api from '../../services/api';
-import { useAuthStore } from '../../store/authStore';
-import FaceCapture from '../../components/FaceCapture';
+import { checkGeofence } from '../../../services/geofence';
+import api from '../../../services/api';
+import { useAuthStore } from '../../../store/authStore';
+import FaceCapture from '../../../components/FaceCapture';
 
 export default function CheckInScreen() {
   const { user, token } = useAuthStore();
