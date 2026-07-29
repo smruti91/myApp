@@ -63,7 +63,7 @@ export default function LoginScreen() {
       );
      
       console.log('Store Token:', useAuthStore.getState().token);
-      router.replace('/(app)/(tabs)/home');
+      router.replace('/(app)/(tabs)/home'); 
     } catch (error: any) {
       console.log(error);
       Alert.alert('Login Failed', error.response?.data?.message || 'Something went wrong');

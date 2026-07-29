@@ -1,17 +1,62 @@
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
+import { useAuthStore } from '../store/authStore';
 
-//const API_BASE_URL = 'http://localhost:8000'; // Change to your machine IP for physical device testing
-const API_BASE_URL = 'http://192.168.137.104:8000'; // Based on your Metro logs, your IP seems to be 192.168.29.127
+const API_BASE_URL = 'http://192.168.29.127:8000';
+
 const api = axios.create({
   baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
+  timeout: 30000,
 });
 
+// Auto-attach bearer token from zustand store on every request
 api.interceptors.request.use((config) => {
-  // We will inject the token from zustand store here
+  const token = useAuthStore.getState().token;
+  if (token) {
+    config.headers = config.headers ?? {};
+    config.headers.Authorization = `Bearer ${token}`;
+  }
   return config;
 });
+
+// ── Face image upload ────────────────────────────────────────────────────────
+// Sends the captured JPEG as a base64 JSON body: { image, ...extraFields }.
+//
+// Why JSON and not multipart: React Native's FormData file part is backed by the
+// native networking layer, which needs a URI it can actually open (file:// or
+// content://). A `data:image/jpeg;base64,...` URI is silently dropped, so the
+// server saw no file at all. Passing base64 through JSON is the reliable route
+// and matches the server's `extractBase64FromRequest` JSON branch
+// (express.json is configured with a 50 MB limit).
+//
+// The capture side already downscales to ~1280×960, so the body lands around
+// 200–400 KB. The face service runs InsightFace on CPU, which can take a few
+// seconds per request, hence the longer timeout.
+const FACE_REQUEST_TIMEOUT_MS = 60_000;
+
+export async function uploadFaceImage(
+  endpoint: string,
+  base64: string,
+  extraFields: Record<string, string | number | boolean | null> = {},
+  config: AxiosRequestConfig = {}
+): Promise<any> {
+  // Strip a data: prefix if one ever sneaks in — the server expects raw base64.
+  const image = base64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+
+  return api.post(
+    endpoint,
+    { image, ...extraFields },
+    {
+      timeout: FACE_REQUEST_TIMEOUT_MS,
+      ...config,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(config.headers ?? {}),
+      },
+    }
+  );
+}
 
 export default api;
