@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { checkGeofence } from '../../../services/geofence';
 import api from '../../../services/api';
@@ -9,6 +9,7 @@ export default function CheckInScreen() {
   const { user, token } = useAuthStore();
   const [isVerifying, setIsVerifying] = useState(false);
   const [showFaceVerify, setShowFaceVerify] = useState(false);
+  const cameraRef = useRef<any>(null);
 
   const handleCheckIn = async () => {
     try {
@@ -50,14 +51,15 @@ export default function CheckInScreen() {
   };
 
   if (showFaceVerify) {
-    return <FaceCapture 
-      onCaptureSuccess={() => {
-        // In a real implementation, FaceCapture would pass the image back
-        // For this demo, we'll simulate the flow
-        Alert.alert('Verifying...', 'Checking your face embedding...');
-        setShowFaceVerify(false);
-      }} 
-    />;
+    return (
+      <FaceCapture
+        facing="front"
+        isCapturing={isVerifying}
+        cameraRef={cameraRef}
+        onCapture={verifyAndSubmit}
+        onCameraReady={() => {}}
+      />
+    );
   }
 
   return (

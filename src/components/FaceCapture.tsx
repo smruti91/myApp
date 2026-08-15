@@ -47,6 +47,13 @@ const CLOSED_THRESHOLD = 0.40; // avg below this ⇒ eyes considered closed
 const CLOSED_FRAMES    = 1;    // consecutive closed frames required to count the close
 const POST_BLINK_MS    = 300;  // delay after re-open before snapping (eyes fully open)
 
+// Launch grace period: blink detection stays disabled for this long after the
+// camera opens, so the detector (and the person lifting the phone into place)
+// can settle before any frame is trusted. Without it, the detector's first,
+// unstable frames can fake the CLOSED half of a blink and fire a capture the
+// user never blinked for — the "photo taken immediately on launch" bug.
+const READY_DELAY_MS   = 3000;
+
 // ── Types ────────────────────────────────────────────────────────────────────
 export type LivenessState = 'waiting' | 'face_found' | 'blink_detected' | 'capturing';
 
@@ -84,6 +91,7 @@ export default function FaceCapture({
   const [hasRightEye, setHasRightEye] = useState(false);
   const [faceCount, setFaceCount] = useState(0);
   const [machinePhase, setMachinePhase] = useState('IDLE');
+  const [readyCountdown, setReadyCountdown] = useState<number | null>(null);
 
   const scanAnim = useRef(new Animated.Value(0)).current;
   const blinkFlash = useRef(new Animated.Value(0)).current;
@@ -107,6 +115,12 @@ export default function FaceCapture({
   const blinkCaptured = useRef(false);
   const captureTimer  = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Launch ready-state: detection is gated by the ref (read every frame,
+  // never triggers a render); the countdown number drives the on-screen
+  // "Get ready" banner.
+  const readyRef        = useRef(false);
+  const readyTimerRef   = useRef<ReturnType<typeof setInterval> | null>(null);
+
   // Mirrors of values the (deliberately stable) frame handler needs to read.
   // Reading them through refs keeps handleFrameData's dep list empty, so the
   // worklet below is built once instead of once per frame.
@@ -128,6 +142,35 @@ export default function FaceCapture({
     onLivenessRef.current?.(s);
   }, []);
 
+  // Starts the launch grace period: disable detection, show the countdown,
+  // and flip readyRef only after READY_DELAY_MS has fully elapsed.
+  const beginReadyCountdown = useCallback(() => {
+    if (readyTimerRef.current) clearInterval(readyTimerRef.current);
+    readyRef.current = false;
+    resetBlinkState();
+    const total = Math.ceil(READY_DELAY_MS / 1000);
+    setReadyCountdown(total);
+    let remaining = total;
+    readyTimerRef.current = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        if (readyTimerRef.current) clearInterval(readyTimerRef.current);
+        readyTimerRef.current = null;
+        readyRef.current = true;
+        setReadyCountdown(null);
+      } else {
+        setReadyCountdown(remaining);
+      }
+    }, 1000);
+  }, [resetBlinkState]);
+
+  // The camera stream is live → start the 3s ready countdown, then pass the
+  // event up so screens can flip their own "camera ready" flags as before.
+  const handleCameraReady = useCallback(() => {
+    beginReadyCountdown();
+    onCameraReady?.();
+  }, [beginReadyCountdown, onCameraReady]);
+
   useEffect(() => {
     
     Animated.loop(
@@ -138,6 +181,7 @@ export default function FaceCapture({
     ).start();
     return () => {
       if (captureTimer.current) clearTimeout(captureTimer.current);
+      if (readyTimerRef.current) clearInterval(readyTimerRef.current);
     };
   }, []);
 
@@ -258,6 +302,10 @@ export default function FaceCapture({
     const avg = hasProbs ? (leftProb! + rightProb!) / 2 : -2;
     pushDebug(numFaces, avg, leftProb !== null, rightProb !== null);
 
+    // Launch grace period: hold in 'waiting' and ignore every frame until the
+    // countdown has elapsed — no arming, no fake blinks, no captures.
+    if (!readyRef.current) return;
+
     if (livenessRef.current === 'waiting') updateLiveness('face_found');
 
     // No probability data this frame — hold state, wait for a usable frame.
@@ -362,8 +410,16 @@ export default function FaceCapture({
         frameProcessor={frameProcessor}
         photo={true}
         photoQualityBalance="speed"
-        onInitialized={onCameraReady}
+        onInitialized={handleCameraReady}
       />
+
+      {readyCountdown !== null && (
+        <View style={styles.readyBanner} pointerEvents="none">
+          <Text style={styles.readyBannerText}>
+            👁  Get ready — blink to capture in {readyCountdown}s
+          </Text>
+        </View>
+      )}
 
       {livenessState === 'face_found' && (
         <Animated.View
@@ -434,6 +490,25 @@ export default function FaceCapture({
 const styles = StyleSheet.create({
   noDevice: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
   noDeviceText: { color: '#8892A4', fontSize: 13 },
+  readyBanner: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    right: 12,
+    backgroundColor: 'rgba(10,15,30,0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(91,95,239,0.4)',
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+  },
+  readyBannerText: {
+    color: '#F0F2FF',
+    fontSize: 13,
+    fontWeight: '600',
+    letterSpacing: 0.3,
+  },
   scanLine: { 
     position: 'absolute', 
     width: '100%', 
