@@ -2,7 +2,8 @@ import axios, { type AxiosRequestConfig } from 'axios';
 import { useAuthStore } from '../store/authStore';
 
 const API_BASE_URL = 'http://192.168.29.127:8000';
-
+//const API_BASE_URL = 'http://192.168.137.188:8000';
+//const API_BASE_URL = 'http://172.18.37.143:8000';
 const api = axios.create({
   baseURL: API_BASE_URL,
   headers: {
@@ -57,6 +58,44 @@ export async function uploadFaceImage(
       },
     }
   );
+}
+
+/**
+ * Submit a report with face auth in a single multipart request.
+ *
+ * The face image is sent as a plain text field (`image` = base64 string) so
+ * multer puts it in req.body.image — the same fallback that uploadFaceImage
+ * uses for other face endpoints. The report file is sent as a proper file part.
+ *
+ * @param faceBase64   Raw JPEG base64 captured by FaceCapture
+ * @param fileUri      URI returned by expo-document-picker (file:// or content://)
+ * @param fileName     Original filename shown in the submission record
+ * @param mimeType     MIME type of the report file (e.g. 'application/pdf')
+ * @param lat          GPS latitude at time of submission (optional)
+ * @param lng          GPS longitude at time of submission (optional)
+ */
+export async function uploadReport(
+  faceBase64: string,
+  fileUri:    string,
+  fileName:   string,
+  mimeType:   string,
+  lat?:       number,
+  lng?:       number,
+): Promise<any> {
+  const image = faceBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+
+  const formData = new FormData();
+  // Face image as text field — server's extractBase64FromField reads req.body.image.
+  formData.append('image', image);
+  // Report file as a file part — multer puts it in req.files.file[0].
+  formData.append('file', { uri: fileUri, type: mimeType, name: fileName } as any);
+  if (lat  !== undefined) formData.append('lat',  String(lat));
+  if (lng  !== undefined) formData.append('lng',  String(lng));
+
+  return api.post('/auth/reports/submit', formData, {
+    timeout: FACE_REQUEST_TIMEOUT_MS,
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
 }
 
 export default api;

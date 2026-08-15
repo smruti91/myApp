@@ -50,12 +50,12 @@ export default function LoginScreen() {
     try {
       const response = await api.post('/auth/sign-in', { phone, password });
       console.log(response.data);
-      const { token, users, employee, locations } = response.data.data;
-      console.log('uToken', token);
-      //console.log('users', users);
+      const { token, user, employee, locations } = response.data.data;
+     // console.log('uToken', token);
+      console.log('users', user);
         setAuth({
           token,
-          user:users,
+          user:user, 
           employee,
           locations
         }

@@ -4,7 +4,7 @@
 //   • Added status label driven by FaceCapture's liveness state
 //   • takePicture called from FaceCapture via onCapture prop
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet,
   Alert, Animated, Dimensions, StatusBar,
@@ -16,26 +16,30 @@ import * as Location from 'expo-location';
 import { useAuthStore } from '../../../store/authStore';
 import FaceCapture, { CIRCLE, type LivenessState } from '../../../components/FaceCapture';
 import api, { uploadFaceImage } from '../../../services/api';
+import { resolveFence, type Fence } from '../../../services/geofenceMath';
 
 const { width } = Dimensions.get('window');
-const OFFICE_LAT    = 20.2690192;
-const OFFICE_LNG    = 85.8576359;
-const FENCE_RADIUS_M = 100;
-
-function haversineDistance(lat1: number, lon1: number, lat2: number, lon2: number) {
-  const R = 6371000;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a = Math.sin(dLat/2)**2 +
-    Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-}
 
 type ActionType = 'register' | 'check-in' | 'check-out';
+
+// Mirrors MIN_CHECKOUT_GAP_MINUTES on the server. Only a fallback for the first
+// render and for an offline launch — the real value arrives with the status
+// response, and the server is what actually enforces it.
+const MIN_CHECKOUT_GAP_MINUTES = 30;
+
+// Whole minutes elapsed, floored, so "1 minute" means a full minute has passed.
+const minutesSince = (from: Date, now: Date) =>
+  Math.max(0, Math.floor((now.getTime() - from.getTime()) / 60_000));
+
+const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
 
 export default function HomeScreen() {
   const { user, updateFaceRegistration } = useAuthStore();
   const employee = useAuthStore((state) => state.employee);
+  // The employee's assigned sites, each carrying its own geofence from the
+  // `sites` table. Populated at sign-in and refreshed below.
+  const sites = useAuthStore((state) => state.locations);
+  const setLocations = useAuthStore((state) => state.setLocations);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [locationGranted, setLocationGranted] = useState(false);
 
@@ -47,8 +51,18 @@ export default function HomeScreen() {
   const [livenessState, setLivenessState] = useState<LivenessState>('waiting');
   const cameraRef = useRef<any>(null);
 
-  const [isCheckedIn, setIsCheckedIn]   = useState(false);
+  // The last punch, as the server sees it. This used to be a local boolean, so
+  // force-quitting the app offered a fresh Check In button to someone who was
+  // already checked in — and the minimum-gap countdown restarted from nothing.
+  const [attendance, setAttendance] = useState<{
+    lastAction: string | null;
+    lastActionAt: Date | null;
+    minGapMinutes: number;
+  }>({ lastAction: null, lastActionAt: null, minGapMinutes: MIN_CHECKOUT_GAP_MINUTES });
   const [geoStatus, setGeoStatus]       = useState<'idle'|'checking'|'inside'|'outside'>('idle');
+  // Which site's fence let this punch through — shown on the camera screen so
+  // the employee sees what they were matched against, not just "verified".
+  const [matchedSite, setMatchedSite]   = useState<Fence | null>(null);
   const [currentTime, setCurrentTime]   = useState(new Date());
 
   const fadeIn   = useRef(new Animated.Value(0)).current;
@@ -73,6 +87,52 @@ export default function HomeScreen() {
     return () => clearInterval(tick);
   }, []);
 
+  // Re-read the geofences on mount. Sign-in already returns them and the store
+  // persists them, but a session outlives admin edits — a site relocated, its
+  // radius widened, a new posting added — and the app would otherwise keep
+  // enforcing whatever was true at last sign-in. A failure here is not worth
+  // surfacing: the persisted copy is still the best answer available offline.
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/auth/my-sites')
+      .then((res) => {
+        const next = res.data?.data?.locations;
+        if (!cancelled && Array.isArray(next)) setLocations(next);
+      })
+      .catch((err) => console.log('my-sites refresh failed:', err?.message));
+    return () => { cancelled = true; };
+  }, [setLocations]);
+
+  // Ask the server what the last punch was. Everything below — which button is
+  // live, how long since check-in, when check-out unlocks — is derived from this
+  // rather than from what the user did in this particular app session.
+  const syncAttendance = useCallback(async () => {
+    try {
+      const res = await api.get('/auth/attendance/status');
+      const d = res.data?.data;
+      if (!d) return;
+      setAttendance({
+        lastAction: d.lastAction ?? null,
+        lastActionAt: d.lastActionAt ? new Date(d.lastActionAt) : null,
+        minGapMinutes: Number(d.minCheckoutGapMinutes) || MIN_CHECKOUT_GAP_MINUTES,
+      });
+    } catch (err: any) {
+      // Offline or server down: leave whatever we last knew in place. The punch
+      // itself is gated server-side, so a stale button here can't create a bad row.
+      console.log('attendance status failed:', err?.message);
+    }
+  }, []);
+
+  useEffect(() => { syncAttendance(); }, [syncAttendance]);
+
+  // ── Derived attendance state ──────────────────────────────────────────────
+  // currentTime already ticks once a second, so these recompute on their own and
+  // the countdown moves without a second timer.
+  const isCheckedIn   = attendance.lastAction === 'check-in';
+  const elapsedMins   = attendance.lastActionAt ? minutesSince(attendance.lastActionAt, currentTime) : 0;
+  const remainingMins = isCheckedIn ? Math.max(0, attendance.minGapMinutes - elapsedMins) : 0;
+  const canCheckOut   = isCheckedIn && remainingMins === 0;
+
   const ensurePermissions = async (): Promise<boolean> => {
     if (!cameraPermission?.granted) {
       const r = await requestCameraPermission();
@@ -92,19 +152,44 @@ export default function HomeScreen() {
     if (action === 'register') {
       setPendingAction('register'); setCameraReady(false); setShowCamera(true); return;
     }
+    // No posting means there is no fence to check against. Letting the punch
+    // through would record attendance at a site the employee was never assigned
+    // to; silently blocking would look like a broken button. Say which it is.
+    if (sites.length === 0) {
+      Alert.alert(
+        'No Work Site Assigned',
+        'Your account is not assigned to a site yet, so check-in cannot be verified. Please contact your administrator.'
+      );
+      setPendingAction(null);
+      return;
+    }
+
     setGeoStatus('checking'); setPendingAction(action);
     try {
       const loc  = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      const dist = haversineDistance(loc.coords.latitude, loc.coords.longitude, OFFICE_LAT, OFFICE_LNG);
+      const { inside, closest } = resolveFence(sites, loc.coords.latitude, loc.coords.longitude);
       console.log(`latitude - ${loc.coords.latitude}`)
       console.log(`longitude - ${loc.coords.longitude}`)
-      if (dist <= FENCE_RADIUS_M) { setGeoStatus('inside'); setCameraReady(false); setShowCamera(true); }
+      if (inside) {
+        setMatchedSite(inside);
+        setGeoStatus('inside'); setCameraReady(false); setShowCamera(true);
+      }
       else {
         setGeoStatus('outside');
-        Alert.alert('Outside Office Zone', `You are ${Math.round(dist)}m away.`,
+        Alert.alert(
+          'Outside Work Zone',
+          closest
+            ? `You are ${Math.round(closest.distance)}m from ${closest.name}, which allows check-in within ${Math.round(closest.radius)}m.`
+            : 'Your assigned site has no usable coordinates. Please contact your administrator.',
           [{ text: 'OK', onPress: () => { setGeoStatus('idle'); setPendingAction(null); }}]);
       }
-    } catch { setGeoStatus('inside'); setCameraReady(false); setShowCamera(true); }
+    } catch {
+      // Pre-existing behaviour: a GPS failure (indoors, no fix, permission
+      // revoked mid-flight) does not block the punch — the face check still has
+      // to pass server-side.
+      setMatchedSite(null);
+      setGeoStatus('inside'); setCameraReady(false); setShowCamera(true);
+    }
   };
 
   // Re-arms FaceCapture: dropping isCapturing back to false lets the component
@@ -144,11 +229,13 @@ export default function HomeScreen() {
           return;
         }
 
-        if (pendingAction === 'check-in')  setIsCheckedIn(true);
-        if (pendingAction === 'check-out') setIsCheckedIn(false);
+        // Trust the server's timestamp, not the phone's clock — the row is what
+        // the countdown has to be measured against.
+        const at = verifyRes.data?.data?.at ? new Date(verifyRes.data.data.at) : new Date();
+        setAttendance((prev) => ({ ...prev, lastAction: pendingAction, lastActionAt: at }));
         Alert.alert(
           pendingAction === 'check-in' ? '✅ Checked In' : '✅ Checked Out',
-          `Marked at ${new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}`,
+          `Marked at ${at.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })}`,
           [{ text: 'Done', onPress: closeCamera }]
         );
       }
@@ -158,6 +245,25 @@ export default function HomeScreen() {
       const status = err?.response?.status;
       const data   = err?.response?.data;
       console.log('handleCapture error:', status, data ?? err?.message);
+
+      // 409 means the punch was refused by the attendance rules, not by the
+      // face check — already checked in, not checked in, or inside the minimum
+      // gap. The buttons were out of step with the server, so adopt what it
+      // just told us and give up on this capture rather than offering a retry
+      // that would be refused identically.
+      if (status === 409) {
+        setAttendance((prev) => ({
+          ...prev,
+          lastAction: data?.data?.lastAction ?? prev.lastAction,
+          lastActionAt: data?.data?.lastActionAt ? new Date(data.data.lastActionAt) : prev.lastActionAt,
+        }));
+        Alert.alert(
+          '⏳ Not Allowed Yet',
+          data?.message ?? 'This action is not available right now.',
+          [{ text: 'OK', onPress: closeCamera }]
+        );
+        return;
+      }
 
       const title =
         status === 401 ? '❌ Face Not Recognized'
@@ -179,6 +285,7 @@ export default function HomeScreen() {
   const closeCamera = () => {
     setShowCamera(false); setPendingAction(null); setGeoStatus('idle');
     setIsCapturing(false); setCameraReady(false); setLivenessState('waiting');
+    setMatchedSite(null);
   };
 
   // ── Status label config ─────────────────────────────────────────────────────
@@ -214,7 +321,11 @@ export default function HomeScreen() {
         {!isRegister && (
           <View style={styles.geoBadge}>
             <View style={styles.geoBadgeDot} />
-            <Text style={styles.geoBadgeText}>Location Verified · Office Zone</Text>
+            <Text style={styles.geoBadgeText}>
+              {matchedSite
+                ? `Location Verified · ${matchedSite.name}`
+                : 'Location Verified'}
+            </Text>
           </View>
         )}
 
@@ -289,6 +400,13 @@ export default function HomeScreen() {
                 {isCheckedIn ? 'Checked In' : 'Not Checked In'}
               </Text>
             </View>
+            {attendance.lastActionAt && (
+              <Text style={styles.lastActionText}>
+                {isCheckedIn ? 'Checked in' : 'Checked out'} {plural(elapsedMins, 'minute')} ago
+                {' · '}
+                {attendance.lastActionAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </Text>
+            )}
           </View>
 
           {!employee?.hasRegisteredFace? (
@@ -324,6 +442,14 @@ export default function HomeScreen() {
                   <Text style={styles.geoBannerText}>📍  Outside office geo-fence</Text>
                 </View>
               )}
+              {isCheckedIn && remainingMins > 0 && (
+                <View style={styles.geoBanner}>
+                  <Text style={styles.geoBannerText}>
+                    ⏳  Check-out opens {plural(remainingMins, 'minute')} from now
+                    {' · '}minimum shift is {attendance.minGapMinutes} minutes
+                  </Text>
+                </View>
+              )}
               <View style={styles.actionGrid}>
                 <TouchableOpacity style={[styles.actionCard, isCheckedIn && styles.actionCardDim]}
                   activeOpacity={0.85} disabled={isCheckedIn || geoStatus === 'checking'}
@@ -332,16 +458,24 @@ export default function HomeScreen() {
                     <Text style={styles.actionEmoji}>🟢</Text>
                   </View>
                   <Text style={styles.actionLabel}>Check In</Text>
-                  <Text style={styles.actionSub}>Blink to clock in</Text>
+                  <Text style={styles.actionSub}>
+                    {isCheckedIn ? 'Already checked in' : 'Blink to clock in'}
+                  </Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={[styles.actionCard, !isCheckedIn && styles.actionCardDim]}
-                  activeOpacity={0.85} disabled={!isCheckedIn || geoStatus === 'checking'}
+                <TouchableOpacity style={[styles.actionCard, !canCheckOut && styles.actionCardDim]}
+                  activeOpacity={0.85} disabled={!canCheckOut || geoStatus === 'checking'}
                   onPress={() => checkGeoFence('check-out')}>
                   <View style={[styles.actionIcon, { backgroundColor: 'rgba(239,68,68,0.12)' }]}>
                     <Text style={styles.actionEmoji}>🔴</Text>
                   </View>
                   <Text style={styles.actionLabel}>Check Out</Text>
-                  <Text style={styles.actionSub}>Blink to clock out</Text>
+                  <Text style={styles.actionSub}>
+                    {!isCheckedIn
+                      ? 'Check in first'
+                      : remainingMins > 0
+                        ? `Available in ${plural(remainingMins, 'min')}`
+                        : 'Blink to clock out'}
+                  </Text>
                 </TouchableOpacity>
               </View>
 
@@ -390,6 +524,7 @@ const styles = StyleSheet.create({
   sOut:        { backgroundColor: 'rgba(239,68,68,0.1)', borderWidth: 1, borderColor: 'rgba(239,68,68,0.25)' },
   sDot:        { width: 7, height: 7, borderRadius: 4 },
   sText:       { fontSize: 12, fontWeight: '600' },
+  lastActionText: { color: '#8892A4', fontSize: 11, marginTop: 8 },
   registerCard:     { backgroundColor: 'rgba(255,255,255,0.04)', borderRadius: 20, borderWidth: 1, borderColor: 'rgba(91,95,239,0.2)', padding: 24, alignItems: 'center', marginBottom: 20 },
   faceIconWrap:     { marginBottom: 20 },
   faceIconRing:     { width: 90, height: 90, borderRadius: 45, borderWidth: 1.5, borderColor: 'rgba(91,95,239,0.5)', backgroundColor: 'rgba(91,95,239,0.08)', alignItems: 'center', justifyContent: 'center' },

@@ -14,7 +14,7 @@ function CustomDrawerContent(props: any) {
       <View style={{ flex: 1 }}>
         <DrawerItemList {...props} />
       </View>
-      
+
       <View style={{ borderTopWidth: 1, borderTopColor: '#e0e0e0', paddingBottom: 20 }}>
         <DrawerItem
           label="Log Out"
@@ -28,13 +28,19 @@ function CustomDrawerContent(props: any) {
 }
 
 export default function AppDrawerLayout() {
+  // Select primitive booleans, not an array — array selectors return a new
+  // reference when roles is null, which makes useSyncExternalStore think the
+  // snapshot changed every render and triggers an infinite update loop.
+  const isSupervisor      = useAuthStore((state) => state.user?.roles?.includes('supervisor') ?? false);
+  const isReportCollector = useAuthStore((state) => state.user?.roles?.includes('report_collector') ?? false);
+  console.log('AppDrawerLayout: isSupervisor', isSupervisor, 'isReportCollector', isReportCollector);
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <Drawer 
+      <Drawer
         drawerContent={(props) => <CustomDrawerContent {...props} />}
         screenOptions={{
           drawerActiveTintColor: '#007AFF',
-          headerShown: true,
+          headerShown: false,
         }}
       >
         <Drawer.Screen
@@ -51,6 +57,28 @@ export default function AppDrawerLayout() {
             drawerLabel: 'My Profile',
             title: 'Profile',
             drawerIcon: ({ color, size }) => <Ionicons name="person-outline" size={size} color={color} />,
+          }}
+        />
+
+        {/* Supervisor only — register another employee's face */}
+        <Drawer.Screen
+          name="register-employee"
+          options={{
+            drawerLabel: 'Register Employee Face',
+            title: 'Register Employee',
+            drawerIcon: ({ color, size }) => <Ionicons name="camera-outline" size={size} color={color} />,
+            drawerItemStyle: isSupervisor ? undefined : { display: 'none' },
+          }}
+        />
+
+        {/* Report collector only — submit daily report with face auth + GPS */}
+        <Drawer.Screen
+          name="upload-report"
+          options={{
+            drawerLabel: 'Upload Report',
+            title: 'Upload Report',
+            drawerIcon: ({ color, size }) => <Ionicons name="document-attach-outline" size={size} color={color} />,
+            drawerItemStyle: isReportCollector ? undefined : { display: 'none' },
           }}
         />
       </Drawer>
